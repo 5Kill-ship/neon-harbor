@@ -1,0 +1,19 @@
+name: unpack
+on: push
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          unzip -o neon-harbor-submission.zip
+          if [ ! -f main.ts ]; then d=$(find . -maxdepth 3 -name main.ts | head -1 | xargs -r dirname); if [ -n "$d" ] && [ "$d" != "." ]; then cp -a "$d"/. .; rm -rf "$d"; fi; fi
+          rm -f neon-harbor-submission.zip .github/workflows/unpack.yml
+          ls -la
+          git config user.name "5Kill-ship"
+          git config user.email "5Kill-ship@users.noreply.github.com"
+          git add -A
+          git commit -m "Unpack Neon Harbor submission"
+          git push

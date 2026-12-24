@@ -1,0 +1,9 @@
+{
+  "title": "Neon Harbor — Open World Courier",
+  "genre": "open world",
+  "summary": "Top-down neon dusk city (3400x2400) with harbor bay, parks, traffic and pedestrians. Five chained courier tasks cross the whole map on foot or in your red car, following a gold route on the minimap and full map. Five named landmarks, 14 collectible tokens, coins, speedometer HUD.",
+  "controls": "WASD/arrows move, SHIFT run/boost, E enter/exit car, M full map",
+  "features": ["large explorable city map","character on foot","drivable car with boost and speedometer","gold route guidance","5 landmarks","5 chained tasks","minimap + full map","traffic and pedestrians","collectibles and coins","offline single-file, no network"],
+  "entry": "game/index.html",
+  "screenshots": ["screenshots/shot1.png","screenshots/shot2.png","screenshots/shot3.png","screenshots/shot4.png"]
+}

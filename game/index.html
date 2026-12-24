@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neon Harbor — Open World Courier</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0b1026;font-family:Inter,system-ui,Segoe UI,Arial,sans-serif}
+canvas{display:block;width:100vw;height:100vh}
+</style></head><body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W=1280,H=720,DPR=1;
+function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0)}
+addEventListener('resize',resize);resize();
+// ---------- deterministic world ----------
+let seed=20261224; const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296};
+const WORLD={w:3400,h:2400};
+const roadsX=[240,720,1200,1680,2160,2640,3120], roadsY=[240,640,1040,1440,1840,2160];
+const landmarks=[
+ {id:'market',name:'SUNSET MARKET',x:720,y:1040,icon:'◆',color:'#ffb020',desc:'Pick up the parcel'},
+ {id:'lighthouse',name:'AURORA LIGHTHOUSE',x:3120,y:240,icon:'✦',color:'#ffe66d',desc:'Deliver to the keeper'},
+ {id:'observatory',name:'MOON OBSERVATORY',x:240,y:240,icon:'☾',color:'#9be7ff',desc:'Meet Dr. Vale'},
+ {id:'station',name:'HARBOR STATION',x:1680,y:1840,icon:'⬢',color:'#ff7ab6',desc:'Catch the night train clue'},
+ {id:'tower',name:'NEON TOWER',x:2160,y:640,icon:'▲',color:'#7CFFB2',desc:'Light the harbor beacon'}];
+const quests=[
+ {title:'1 · A Parcel at Sunset',text:'Go to SUNSET MARKET and pick up the glowing parcel.',target:0,reward:40},
+ {title:'2 · Cross the Whole Harbor',text:'Drive or walk to AURORA LIGHTHOUSE. Follow the gold route.',target:1,reward:90},
+ {title:'3 · The Astronomer',text:'Meet Dr. Vale at MOON OBSERVATORY, far north-west.',target:2,reward:120},
+ {title:'4 · Night Train Clue',text:'Race south to HARBOR STATION before the clue goes cold.',target:3,reward:150},
+ {title:'5 · Light Neon Harbor',text:'Reach NEON TOWER and switch on the beacon. The city is yours.',target:4,reward:300}];
+const buildings=[],trees=[],lamps=[],tokens=[],npcs=[],traffic=[];
+const roof=['#3b4a8f','#4a5aa8','#6b4a9e','#2a7a8c','#9e4a6b','#3a7a5e','#a8743a'];
+for(let gx=0;gx<roadsX.length-1;gx++)for(let gy=0;gy<roadsY.length-1;gy++){
+ const x0=roadsX[gx]+70,x1=roadsX[gx+1]-70,y0=roadsY[gy]+70,y1=roadsY[gy+1]-70;
+ if((gx+gy)%5===0){for(let i=0;i<26;i++)trees.push({x:x0+rnd()*(x1-x0),y:y0+rnd()*(y1-y0),r:14+rnd()*20,h:rnd()});continue}
+ const cols=2+(rnd()*2|0),rows=2;
+ for(let i=0;i<cols;i++)for(let j=0;j<rows;j++){
+  const bw=(x1-x0)/cols-18,bh=(y1-y0)/rows-18;
+  buildings.push({x:x0+i*(bw+18),y:y0+j*(bh+18),w:bw,h:bh,c:roof[(rnd()*roof.length)|0],lit:rnd(),sign:rnd()<.28,signC:['#ff4fa3','#22d3ee','#facc15','#7CFFB2'][(rnd()*4)|0]});
+ }
+}
+for(const x of roadsX)for(let y=120;y<WORLD.h;y+=180)lamps.push({x:x-52,y});
+for(const y of roadsY)for(let x=120;x<WORLD.w;x+=220)lamps.push({x,y:y-52});
+for(let i=0;i<14;i++)tokens.push({x:roadsX[i%roadsX.length]+(i%2?34:-34),y:200+i*150,taken:false});
+const npcCols=['#ff7ab6','#7CFFB2','#ffd166','#9be7ff','#c4b5fd','#fca5a5'];
+for(let i=0;i<26;i++)npcs.push({x:roadsX[i%roadsX.length]+(i%2?40:-40),y:180+rnd()*2000,dir:rnd()<.5?1:-1,sp:24+rnd()*30,c:npcCols[i%6],ph:rnd()*6});
+for(let i=0;i<14;i++){const vert=i%2===0;traffic.push({vert,x:vert?roadsX[i%roadsX.length]+(i%4<2?24:-24):rnd()*WORLD.w,y:vert?rnd()*WORLD.h:roadsY[i%roadsY.length]+(i%4<2?24:-24),dir:rnd()<.5?1:-1,sp:90+rnd()*90,c:['#e11d48','#0ea5e9','#f59e0b','#e5e7eb','#8b5cf6'][i%5]})}
+// ---------- state ----------
+const P={x:860,y:1180,angle:-Math.PI/2,speed:0,inCar:false,walk:0};
+const car={x:790,y:1110,angle:-Math.PI/2,speed:0,color:'#f43f5e'};
+let quest=0,coins=25,stars=0,started=false,showMap=false,won=false,time=0,msg='',msgT=0,dayT=.72;
+const keys={};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key==='Enter')started=true;if(e.key.toLowerCase()==='m')showMap=!showMap;
+ if(e.key.toLowerCase()==='e')toggleCar(); if(['ArrowUp','ArrowDown',' '].includes(e.key))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+cv.addEventListener('click',()=>started=true);
+function toggleCar(){if(!started)return;
+ if(P.inCar){P.inCar=false;P.x=car.x+44;P.y=car.y;car.speed=0;flash('On foot — WASD to walk, SHIFT to run')}
+ else if(Math.hypot(P.x-car.x,P.y-car.y)<95){P.inCar=true;flash('Driving! WASD / arrows · SHIFT boost · E to get out')}
+ else flash('Find your red car — it is marked on the minimap')}
+function flash(s){msg=s;msgT=4}
+function target(){return landmarks[quests[Math.min(quest,4)].target]}
+// screenshot / demo staging (real gameplay states, used for the entry screenshots)
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot){started=true;
+ if(shot==='1'){P.x=1010;P.y=1260;car.x=930;car.y=1330}
+ if(shot==='2'){P.inCar=true;car.x=1680;car.y=900;car.speed=285;car.angle=-Math.PI/2;P.x=car.x;P.y=car.y;quest=1;dayT=.78}
+ if(shot==='3'){P.x=2720;P.y=590;car.x=2820;car.y=660;quest=1;dayT=.86}
+ if(shot==='4'){showMap=true;P.x=1500;P.y=1300;car.x=1440;car.y=1360;quest=3;dayT=.8}
+ if(shot==='5'){P.x=1960;P.y=820;car.x=1900;car.y=900;quest=4;dayT=.9}
+}
+// ---------- update ----------
+let last=performance.now();
+function update(now){const dt=Math.min(.033,(now-last)/1000);last=now;time+=dt;if(msgT>0)msgT-=dt;
+ dayT=(dayT+dt/420)%1;
+ for(const n of npcs){n.y+=n.dir*n.sp*dt;n.ph+=dt*7;if(n.y<90||n.y>WORLD.h-90)n.dir*=-1}
+ for(const t of traffic){if(t.vert){t.y+=t.dir*t.sp*dt;if(t.y<60)t.y=WORLD.h-60;if(t.y>WORLD.h-60)t.y=60}else{t.x+=t.dir*t.sp*dt;if(t.x<60)t.x=WORLD.w-60;if(t.x>WORLD.w-60)t.x=60}}
+ if(started&&!won){
+  const up=keys.w||keys.arrowup,dn=keys.s||keys.arrowdown,lf=keys.a||keys.arrowleft,rt=keys.d||keys.arrowright,boost=keys.shift;
+  if(P.inCar){
+   const max=boost?560:340;
+   if(up)car.speed=Math.min(max,car.speed+420*dt);else if(dn)car.speed=Math.max(-150,car.speed-380*dt);else if(!shot)car.speed*=Math.pow(.35,dt);
+   if(Math.abs(car.speed)>8)car.angle+=((lf?-1:0)+(rt?1:0))*2.1*dt*Math.sign(car.speed);
+   car.x=Math.max(60,Math.min(WORLD.w-60,car.x+Math.cos(car.angle)*car.speed*dt));
+   car.y=Math.max(60,Math.min(WORLD.h-60,car.y+Math.sin(car.angle)*car.speed*dt));
+   P.x=car.x;P.y=car.y;P.angle=car.angle;
+  }else{
+   let dx=(rt?1:0)-(lf?1:0),dy=(dn?1:0)-(up?1:0);
+   if(dx||dy){const m=Math.hypot(dx,dy),sp=boost?300:185;P.x=Math.max(50,Math.min(WORLD.w-50,P.x+dx/m*sp*dt));P.y=Math.max(50,Math.min(WORLD.h-50,P.y+dy/m*sp*dt));P.angle=Math.atan2(dy,dx);P.walk+=dt*(boost?13:9)}
+  }
+  for(const t of tokens)if(!t.taken&&Math.hypot(P.x-t.x,P.y-t.y)<42){t.taken=true;coins+=15;stars++;flash('Harbor token +15 coins · '+stars+' / 14 collected')}
+  const tg=target();
+  if(quest<5&&Math.hypot(P.x-tg.x,P.y-tg.y)<105){
+   coins+=quests[quest].reward;quest++;
+   if(quest>=5){won=true;flash('BEACON LIT — Neon Harbor is yours!')}
+   else flash('Task complete +'+quests[quest-1].reward+' coins · Next: '+quests[quest].title);
+  }
+ }
+ draw();requestAnimationFrame(update);
+}
+// ---------- drawing helpers ----------
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function txt(s,x,y,size,color,align='left',weight=700){ctx.font=weight+' '+size+'px Inter,system-ui,Arial';ctx.textAlign=align;ctx.fillStyle=color;ctx.fillText(s,x,y)}
+function drawCar(x,y,a,color,scale=1){ctx.save();ctx.translate(x,y);ctx.rotate(a);ctx.scale(scale,scale);
+ ctx.fillStyle='rgba(0,0,0,.35)';rr(-34,-15,72,34,12);ctx.fill();
+ const g=ctx.createLinearGradient(-36,0,36,0);g.addColorStop(0,color);g.addColorStop(.55,'#ffffff55');g.addColorStop(.6,color);g.addColorStop(1,'#111827');
+ ctx.fillStyle=g;rr(-38,-19,76,38,13);ctx.fill();ctx.fillStyle='#0f172a';rr(-14,-15,30,30,8);ctx.fill();
+ ctx.fillStyle='#bae6fd';rr(2,-13,12,26,5);ctx.fill();ctx.fillStyle='#111';[[-24,-21],[24,-21],[-24,15],[24,15]].forEach(p=>{rr(p[0],p[1],16,7,3);ctx.fill()});
+ ctx.fillStyle='#fef08a';ctx.beginPath();ctx.arc(38,-11,4,0,7);ctx.arc(38,11,4,0,7);ctx.fill();
+ const lg=ctx.createRadialGradient(42,0,2,42,0,90);lg.addColorStop(0,'rgba(254,240,138,.30)');lg.addColorStop(1,'rgba(254,240,138,0)');ctx.fillStyle=lg;ctx.beginPath();ctx.moveTo(38,-12);ctx.lineTo(130,-34);ctx.lineTo(130,34);ctx.lineTo(38,12);ctx.fill();
+ ctx.restore()}
+function drawPerson(x,y,a,color,ph,scale=1){ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
+ ctx.fillStyle='rgba(0,0,0,.35)';ctx.beginPath();ctx.ellipse(3,14,13,5,0,0,7);ctx.fill();
+ const sw=Math.sin(ph)*7;ctx.strokeStyle='#1e293b';ctx.lineWidth=6;ctx.lineCap='round';
+ ctx.beginPath();ctx.moveTo(0,4);ctx.lineTo(sw,16);ctx.moveTo(0,4);ctx.lineTo(-sw,16);ctx.stroke();
+ ctx.fillStyle=color;rr(-9,-12,18,20,7);ctx.fill();
+ ctx.fillStyle='#fbbf24';rr(-7,-9,14,5,2);ctx.fill(); // courier vest stripe
+ ctx.fillStyle='#f2c49b';ctx.beginPath();ctx.arc(0,-19,8,0,7);ctx.fill();
+ ctx.fillStyle='#111827';ctx.beginPath();ctx.arc(0,-22,8,Math.PI,0);ctx.fill();rr(-9,-23,18,4,2);ctx.fill();
+ ctx.restore()}
+function drawLandmark(L,camX,camY){const x=L.x-camX,y=L.y-camY;
+ const pulse=1+Math.sin(time*3)*.06;
+ ctx.save();ctx.translate(x,y);
+ const g=ctx.createRadialGradient(0,0,4,0,0,120);g.addColorStop(0,L.color+'55');g.addColorStop(1,L.color+'00');ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,120,0,7);ctx.fill();
+ ctx.fillStyle='rgba(0,0,0,.35)';ctx.beginPath();ctx.ellipse(8,52,74,16,0,0,7);ctx.fill();
+ if(L.id==='lighthouse'){for(let i=0;i<5;i++){ctx.fillStyle=i%2?'#f8fafc':'#e11d48';ctx.beginPath();ctx.moveTo(-26+i*2,52-i*26);ctx.lineTo(26-i*2,52-i*26);ctx.lineTo(22-i*2,26-i*26);ctx.lineTo(-22+i*2,26-i*26);ctx.fill()}
+  ctx.fillStyle='#fef08a';ctx.beginPath();ctx.arc(0,-86,15,0,7);ctx.fill();
+  const bg=ctx.createLinearGradient(0,-86,-340,-150);bg.addColorStop(0,'rgba(254,240,138,.55)');bg.addColorStop(1,'rgba(254,240,138,0)');ctx.fillStyle=bg;ctx.beginPath();ctx.moveTo(0,-86);ctx.lineTo(-360,-170);ctx.lineTo(-360,-30);ctx.fill()}
+ else if(L.id==='tower'){ctx.fillStyle='#172554';rr(-34,-150,68,202,10);ctx.fill();ctx.strokeStyle=L.color;ctx.lineWidth=4;rr(-34,-150,68,202,10);ctx.stroke();
+  for(let r=0;r<8;r++)for(let c=0;c<3;c++){ctx.fillStyle=(r+c)%3?'#fde68a':'#67e8f9';ctx.fillRect(-24+c*18,-132+r*22,11,13)}
+  ctx.strokeStyle='#e5e7eb';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(0,-150);ctx.lineTo(0,-196);ctx.stroke();ctx.fillStyle='#ff4fa3';ctx.beginPath();ctx.arc(0,-200,7*pulse,0,7);ctx.fill()}
+ else if(L.id==='observatory'){ctx.fillStyle='#334155';rr(-62,-6,124,58,8);ctx.fill();ctx.fillStyle='#e2e8f0';ctx.beginPath();ctx.arc(0,-6,58,Math.PI,0);ctx.fill();
+  ctx.strokeStyle='#0f172a';ctx.lineWidth=12;ctx.beginPath();ctx.moveTo(8,-42);ctx.lineTo(78,-96);ctx.stroke();ctx.strokeStyle='#facc15';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(8,-42);ctx.lineTo(78,-96);ctx.stroke()}
+ else if(L.id==='station'){ctx.fillStyle='#3b2f4a';rr(-92,-34,184,86,10);ctx.fill();ctx.fillStyle='#ff7ab6';ctx.beginPath();ctx.moveTo(-104,-34);ctx.lineTo(0,-86);ctx.lineTo(104,-34);ctx.fill();
+  ctx.fillStyle='#fde68a';for(let i=0;i<5;i++){rr(-74+i*34,-12,22,38,9);ctx.fill()}ctx.fillStyle='#111827';ctx.beginPath();ctx.arc(0,-52,17,0,7);ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(0,-52);ctx.lineTo(0,-64);ctx.moveTo(0,-52);ctx.lineTo(9,-48);ctx.stroke()}
+ else{for(let i=0;i<4;i++){ctx.fillStyle=['#f59e0b','#ec4899','#22d3ee','#84cc16'][i];ctx.beginPath();ctx.moveTo(-88+i*46,8);ctx.lineTo(-65+i*46,-38);ctx.lineTo(-42+i*46,8);ctx.fill();ctx.fillStyle='#78350f';ctx.fillRect(-84+i*46,8,38,34)}}
+ ctx.restore();
+ // floating label
+ ctx.save();ctx.translate(x,y-128);ctx.fillStyle='rgba(5,10,30,.82)';const w=ctx.measureText(L.name).width+58;rr(-w/2,-20,w,34,17);ctx.fill();ctx.strokeStyle=L.color;ctx.lineWidth=2;ctx.stroke();
+ txt(L.icon,-w/2+16,3,17,L.color);txt(L.name,-w/2+38,3,15,'#fff');ctx.restore();
+}
+function routePoints(){const tg=target();const nx=roadsX.reduce((a,b)=>Math.abs(b-P.x)<Math.abs(a-P.x)?b:a);
+ const tx=roadsX.reduce((a,b)=>Math.abs(b-tg.x)<Math.abs(a-tg.x)?b:a);
+ return[{x:P.x,y:P.y},{x:nx,y:P.y},{x:nx,y:tg.y},{x:tx,y:tg.y},{x:tg.x,y:tg.y}]}
+function draw(){
+ // camera
+ const camX=Math.max(0,Math.min(WORLD.w-W,P.x-W/2)),camY=Math.max(0,Math.min(WORLD.h-H,P.y-H/2));
+ // ground districts
+ const sky=ctx.createLinearGradient(0,0,W,H);sky.addColorStop(0,'#2a4a7f');sky.addColorStop(.55,'#25606e');sky.addColorStop(1,'#4a3566');
+ ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
+ ctx.save();ctx.translate(-camX,-camY);
+ // harbor water east + river
+ const wg=ctx.createLinearGradient(2900,0,3400,0);wg.addColorStop(0,'#0e7490');wg.addColorStop(1,'#155e9c');ctx.fillStyle=wg;ctx.fillRect(2960,0,440,WORLD.h);
+ ctx.strokeStyle='rgba(165,243,252,.5)';ctx.lineWidth=3;for(let i=0;i<40;i++){ctx.beginPath();const y=(i*173+time*22)%WORLD.h;ctx.moveTo(3000+(i*97)%360,y);ctx.lineTo(3060+(i*97)%360,y);ctx.stroke()}
+ ctx.fillStyle='#fde68a';ctx.fillRect(2948,0,12,WORLD.h);
+ // parks base
+ ctx.fillStyle='rgba(34,197,94,.14)';for(let gx=0;gx<roadsX.length-1;gx++)for(let gy=0;gy<roadsY.length-1;gy++)if((gx+gy)%5===0)ctx.fillRect(roadsX[gx]+58,roadsY[gy]+58,roadsX[gx+1]-roadsX[gx]-116,roadsY[gy+1]-roadsY[gy]-116);
+ // roads
+ ctx.fillStyle='#333f59';for(const x of roadsX)ctx.fillRect(x-46,0,92,WORLD.h);for(const y of roadsY)ctx.fillRect(0,y-46,WORLD.w,92);
+ ctx.strokeStyle='rgba(255,255,255,.75)';ctx.lineWidth=3;ctx.setLineDash([26,22]);
+ for(const x of roadsX){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,WORLD.h);ctx.stroke()}
+ for(const y of roadsY){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(WORLD.w,y);ctx.stroke()}
+ ctx.setLineDash([]);
+ // crosswalks
+ ctx.fillStyle='rgba(255,255,255,.55)';for(const x of roadsX)for(const y of roadsY)for(let i=-2;i<3;i++){ctx.fillRect(x-40,y+i*16-4,14,8);ctx.fillRect(x+26,y+i*16-4,14,8)}
+ // buildings
+ for(const b of buildings){if(b.x+b.w<camX||b.y+b.h<camY||b.x>camX+W||b.y>camY+H)continue;
+  ctx.fillStyle='rgba(0,0,0,.38)';rr(b.x+10,b.y+14,b.w,b.h,8);ctx.fill();
+  ctx.fillStyle=b.c;rr(b.x,b.y,b.w,b.h,8);ctx.fill();ctx.strokeStyle='rgba(255,255,255,.16)';ctx.lineWidth=2;ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,.07)';rr(b.x+8,b.y+8,b.w-16,16,5);ctx.fill();
+  for(let wy=b.y+34;wy<b.y+b.h-14;wy+=24)for(let wx=b.x+12;wx<b.x+b.w-14;wx+=24){const on=((wx*7+wy*13)%10)/10<b.lit;ctx.fillStyle=on?'rgba(253,224,71,.92)':'rgba(15,23,42,.75)';ctx.fillRect(wx,wy,11,13)}
+  if(b.sign){ctx.save();ctx.shadowColor=b.signC;ctx.shadowBlur=16;ctx.fillStyle=b.signC;rr(b.x+10,b.y+b.h-24,Math.min(76,b.w-20),9,4);ctx.fill();ctx.restore()}
+ }
+ // trees + lamps
+ for(const t of trees){if(t.x<camX-40||t.y<camY-40||t.x>camX+W+40||t.y>camY+H+40)continue;
+  ctx.fillStyle='#14532d';ctx.beginPath();ctx.arc(t.x,t.y,t.r,0,7);ctx.fill();ctx.fillStyle=t.h>.6?'#f9a8d4':'#22c55e';ctx.beginPath();ctx.arc(t.x-t.r*.3,t.y-t.r*.3,t.r*.62,0,7);ctx.fill()}
+ for(const l of lamps){if(l.x<camX-60||l.y<camY-60||l.x>camX+W+60||l.y>camY+H+60)continue;
+  const g=ctx.createRadialGradient(l.x,l.y,2,l.x,l.y,54);g.addColorStop(0,'rgba(253,224,71,.5)');g.addColorStop(1,'rgba(253,224,71,0)');ctx.fillStyle=g;ctx.beginPath();ctx.arc(l.x,l.y,54,0,7);ctx.fill();ctx.fillStyle='#fef9c3';ctx.beginPath();ctx.arc(l.x,l.y,4,0,7);ctx.fill()}
+ // tokens
+ for(const t of tokens){if(t.taken)continue;const bob=Math.sin(time*4+t.x)*4;ctx.save();ctx.shadowColor='#facc15';ctx.shadowBlur=18;ctx.fillStyle='#facc15';ctx.beginPath();ctx.arc(t.x,t.y+bob,12,0,7);ctx.fill();ctx.fillStyle='#92400e';txt('★',t.x,t.y+bob+6,15,'#92400e','center',900);ctx.restore()}
+ // route
+ if(started&&quest<5){const pts=routePoints();ctx.save();ctx.strokeStyle='#facc15';ctx.lineWidth=7;ctx.lineCap='round';ctx.lineJoin='round';ctx.setLineDash([4,20]);ctx.lineDashOffset=-time*70;ctx.shadowColor='#facc15';ctx.shadowBlur=12;
+  ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke();ctx.restore();
+  const tg=target();ctx.save();ctx.translate(tg.x,tg.y-170+Math.sin(time*4)*8);ctx.fillStyle='#facc15';ctx.beginPath();ctx.moveTo(0,26);ctx.lineTo(-17,0);ctx.lineTo(17,0);ctx.fill();ctx.restore()}
+ for(const L of landmarks)drawLandmark(L,0,0);
+ for(const t of traffic)drawCar(t.x,t.y,t.vert?(t.dir>0?Math.PI/2:-Math.PI/2):(t.dir>0?0:Math.PI),t.c,.92);
+ for(const n of npcs)drawPerson(n.x,n.y,0,n.c,n.ph,.92);
+ if(!P.inCar)drawCar(car.x,car.y,car.angle,car.color,1.05);
+ if(P.inCar)drawCar(car.x,car.y,car.angle,car.color,1.28);else drawPerson(P.x,P.y,P.angle,'#2563eb',P.walk,1.4);
+ ctx.restore();
+ // dusk vignette
+ const vg=ctx.createRadialGradient(W/2,H/2,H*.35,W/2,H/2,H*.95);vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(2,6,23,.52)');ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+ ctx.fillStyle='rgba(249,115,22,.10)';ctx.fillRect(0,0,W,H*.22);
+ drawHUD(camX,camY);
+ if(showMap)drawBigMap();
+ if(!started)drawTitle();
+ if(won)drawWin();
+}
+function drawHUD(){
+ // quest card
+ ctx.fillStyle='rgba(5,10,30,.86)';rr(18,18,392,112,18);ctx.fill();ctx.strokeStyle='#facc15';ctx.lineWidth=2;ctx.stroke();
+ txt('◈ NEON HARBOR',36,48,15,'#facc15','left',900);
+ if(quest<5){txt(quests[quest].title,36,76,21,'#fff','left',900);
+  ctx.font='600 14px Inter,Arial';ctx.fillStyle='#cbd5e1';
+  const words=quests[quest].text.split(' ');let line='',yy=99;for(const w of words){if(ctx.measureText(line+w).width>350){ctx.fillText(line,36,yy);yy+=18;line=''}line+=w+' '}ctx.fillText(line,36,yy);
+  const tg=target(),d=Math.round(Math.hypot(P.x-tg.x,P.y-tg.y));txt('➤ '+d+' m',392,48,16,'#7CFFB2','right',900);
+ }else txt('All tasks complete — free roam!',36,80,20,'#7CFFB2','left',900);
+ // coins
+ ctx.fillStyle='rgba(5,10,30,.86)';rr(18,142,196,42,21);ctx.fill();txt('● '+coins+' coins   ★ '+stars+'/14',36,169,16,'#fde68a','left',900);
+ // minimap
+ const mw=238,mh=168,mx=W-mw-18,my=18,sx=mw/WORLD.w,sy=mh/WORLD.h;
+ ctx.fillStyle='rgba(5,10,30,.88)';rr(mx-6,my-6,mw+12,mh+34,16);ctx.fill();ctx.strokeStyle='rgba(255,255,255,.35)';ctx.stroke();
+ ctx.save();rr(mx,my,mw,mh,10);ctx.clip();ctx.fillStyle='#1e3a4c';ctx.fillRect(mx,my,mw,mh);
+ ctx.fillStyle='#0e7490';ctx.fillRect(mx+2960*sx,my,440*sx,mh);
+ ctx.strokeStyle='#475569';ctx.lineWidth=5;for(const x of roadsX){ctx.beginPath();ctx.moveTo(mx+x*sx,my);ctx.lineTo(mx+x*sx,my+mh);ctx.stroke()}for(const y of roadsY){ctx.beginPath();ctx.moveTo(mx,my+y*sy);ctx.lineTo(mx+mw,my+y*sy);ctx.stroke()}
+ if(quest<5){const pts=routePoints();ctx.strokeStyle='#facc15';ctx.lineWidth=3;ctx.setLineDash([5,4]);ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(mx+p.x*sx,my+p.y*sy):ctx.moveTo(mx+p.x*sx,my+p.y*sy));ctx.stroke();ctx.setLineDash([])}
+ for(const L of landmarks){ctx.fillStyle=L.color;ctx.beginPath();ctx.arc(mx+L.x*sx,my+L.y*sy,5,0,7);ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}
+ ctx.fillStyle='#f43f5e';ctx.beginPath();ctx.arc(mx+car.x*sx,my+car.y*sy,4.5,0,7);ctx.fill();
+ ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(mx+P.x*sx,my+P.y*sy,6,0,7);ctx.fill();ctx.strokeStyle='#2563eb';ctx.lineWidth=3;ctx.stroke();
+ ctx.restore();txt('HARBOR MAP · M',mx+4,my+mh+21,12,'#cbd5e1','left',900);
+ // controls / speed
+ ctx.fillStyle='rgba(5,10,30,.82)';rr(18,H-52,560,36,18);ctx.fill();
+ txt(P.inCar?'WASD drive · SHIFT boost · E exit car · M map':'WASD walk · SHIFT run · E enter red car · M map',36,H-28,15,'#e2e8f0','left',800);
+ if(P.inCar){ctx.fillStyle='rgba(5,10,30,.88)';ctx.beginPath();ctx.arc(W-92,H-92,64,0,7);ctx.fill();ctx.strokeStyle='#f43f5e';ctx.lineWidth=4;ctx.stroke();
+  txt(Math.abs(Math.round(car.speed*.36))+'',W-92,H-92,36,'#fff','center',900);txt('km/h',W-92,H-64,13,'#fda4af','center',800)}
+ if(msgT>0){ctx.font='800 18px Inter,Arial';const w=ctx.measureText(msg).width+44;ctx.fillStyle='rgba(5,10,30,.92)';rr(W/2-w/2,H-112,w,44,22);ctx.fill();ctx.strokeStyle='#7CFFB2';ctx.stroke();txt(msg,W/2,H-83,18,'#fff','center',800)}
+}
+function drawBigMap(){ctx.fillStyle='rgba(2,6,23,.78)';ctx.fillRect(0,0,W,H);
+ let mh=Math.min(H-140,600),mw=mh*WORLD.w/WORLD.h;if(mw>W-120){mw=W-120;mh=mw*WORLD.h/WORLD.w}const mx=(W-mw)/2,my=(H-mh)/2+16,sx=mw/WORLD.w,sy=mh/WORLD.h;
+ ctx.fillStyle='#13233f';rr(mx-10,my-46,mw+20,mh+66,22);ctx.fill();ctx.strokeStyle='#facc15';ctx.lineWidth=3;ctx.stroke();
+ txt('NEON HARBOR — FULL MAP',mx+8,my-16,26,'#fff','left',900);txt('M to close',mx+mw-8,my-16,15,'#facc15','right',800);
+ ctx.save();rr(mx,my,mw,mh,14);ctx.clip();ctx.fillStyle='#1e3a4c';ctx.fillRect(mx,my,mw,mh);
+ ctx.fillStyle='#0e7490';ctx.fillRect(mx+2960*sx,my,440*sx,mh);txt('AURORA BAY',mx+3180*sx,my+mh/2,17,'#a5f3fc','center',900);
+ ctx.fillStyle='rgba(34,197,94,.35)';for(let gx=0;gx<roadsX.length-1;gx++)for(let gy=0;gy<roadsY.length-1;gy++)if((gx+gy)%5===0)ctx.fillRect(mx+(roadsX[gx]+58)*sx,my+(roadsY[gy]+58)*sy,(roadsX[gx+1]-roadsX[gx]-116)*sx,(roadsY[gy+1]-roadsY[gy]-116)*sy);
+ ctx.strokeStyle='#64748b';ctx.lineWidth=9;for(const x of roadsX){ctx.beginPath();ctx.moveTo(mx+x*sx,my);ctx.lineTo(mx+x*sx,my+mh);ctx.stroke()}for(const y of roadsY){ctx.beginPath();ctx.moveTo(mx,my+y*sy);ctx.lineTo(mx+mw,my+y*sy);ctx.stroke()}
+ if(quest<5){const pts=routePoints();ctx.strokeStyle='#facc15';ctx.lineWidth=5;ctx.setLineDash([9,7]);ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(mx+p.x*sx,my+p.y*sy):ctx.moveTo(mx+p.x*sx,my+p.y*sy));ctx.stroke();ctx.setLineDash([])}
+ for(const t of tokens)if(!t.taken){ctx.fillStyle='#facc15';ctx.beginPath();ctx.arc(mx+t.x*sx,my+t.y*sy,4,0,7);ctx.fill()}
+ for(const L of landmarks){ctx.fillStyle=L.color;ctx.beginPath();ctx.arc(mx+L.x*sx,my+L.y*sy,9,0,7);ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2.5;ctx.stroke();txt(L.name,mx+L.x*sx,my+L.y*sy-16,13,'#fff','center',900)}
+ ctx.fillStyle='#f43f5e';ctx.beginPath();ctx.arc(mx+car.x*sx,my+car.y*sy,7,0,7);ctx.fill();txt('CAR',mx+car.x*sx,my+car.y*sy-13,11,'#fda4af','center',900);
+ ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(mx+P.x*sx,my+P.y*sy,9,0,7);ctx.fill();ctx.strokeStyle='#2563eb';ctx.lineWidth=4;ctx.stroke();txt('YOU',mx+P.x*sx,my+P.y*sy-16,13,'#fff','center',900);
+ ctx.restore()}
+function drawTitle(){ctx.fillStyle='rgba(2,6,23,.55)';ctx.fillRect(0,0,W,H);
+ const cx=W/2;txt('NEON HARBOR',cx,H*.30,76,'#ffffff','center',950);
+ ctx.save();ctx.shadowColor='#ff4fa3';ctx.shadowBlur=26;txt('OPEN WORLD COURIER',cx,H*.30+52,30,'#ff7ab6','center',900);ctx.restore();
+ txt('One city. Five tasks. Cross it on foot — or take the red car.',cx,H*.30+96,20,'#e2e8f0','center',700);
+ ctx.fillStyle='#facc15';rr(cx-150,H*.30+126,300,56,28);ctx.fill();txt('▶  CLICK OR PRESS ENTER',cx,H*.30+162,19,'#111827','center',950);
+ txt('WASD move · E car · SHIFT run/boost · M full map · collect 14 harbor tokens',cx,H*.30+222,16,'#cbd5e1','center',700)}
+function drawWin(){ctx.fillStyle='rgba(2,6,23,.55)';ctx.fillRect(0,0,W,H);
+ txt('✦ BEACON LIT ✦',W/2,H*.38,64,'#7CFFB2','center',950);
+ txt('You crossed Neon Harbor and finished all five tasks.',W/2,H*.38+52,22,'#fff','center',800);
+ txt(coins+' coins · '+stars+'/14 tokens · free roam continues — press M for the map',W/2,H*.38+92,18,'#fde68a','center',800)}
+requestAnimationFrame(update);
+</script></body></html>
